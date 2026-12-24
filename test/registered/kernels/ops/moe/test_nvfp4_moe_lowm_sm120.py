@@ -172,3 +172,33 @@ def test_dispatch_is_qwen_one_request(monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+@torch.inference_mode()
+def test_gb10_draft_pack():
+    from sglang.srt.speculative.draft_lm_head_nvfp4 import pack_gb10_draft_experts
+
+    gen = torch.Generator(device="cuda").manual_seed(112)
+    def rand(*shape):
+        return torch.randn(*shape, generator=gen, device="cuda", dtype=torch.bfloat16)
+
+    layer = SimpleNamespace(
+        w13_weight=rand(8, 1024, 2048) * 0.02,
+        w2_weight=rand(8, 2048, 512) * 0.02,
+        intermediate_size_per_partition=512,
+        moe_runner_config=SimpleNamespace(is_gated=True),
+    )
+    p = pack_gb10_draft_experts(layer)
+    for m in (1, 3, 8):
+        x = rand(m, 2048)
+        ids = torch.arange(8, device="cuda", dtype=torch.int32).repeat(m, 1)
+        weights = rand(m, 8).float().softmax(-1)
+        y = nvfp4_moe_lowm_sm120(
+            x, ids, weights,
+            p.w13_weight, p.w13_weight_scale, p.w13_weight_scale_2,
+            p.w2_weight, p.w2_weight_scale, p.w2_weight_scale_2,
+        )
+        gate, up = (x.float() @ layer.w13_weight.float().mT).chunk(2, dim=-1)
+        down = (torch.nn.functional.silu(gate) * up) @ layer.w2_weight.float().mT
+        ref = (down * weights.T.unsqueeze(-1)).sum(0)
+        assert torch.cosine_similarity(ref, y.float()).min() > 0.95

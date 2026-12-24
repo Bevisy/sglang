@@ -376,6 +376,7 @@ class Envs:
     SGLANG_ENABLE_QWEN4_PLE_FUSION = EnvBool(True)
     # Qwen4 on SM120: fold each gated hyper-connection combine into the next
     # stage's mix for 1..16 rows (decode and speculative verify).
+    SGLANG_GB10_DRAFT_MOE = EnvBool(False)
     SGLANG_GB10_HC_FP8 = EnvBool(False)
     SGLANG_DISABLE_SM120_HC_BOUNDARY_FUSION = EnvBool(False)
     # Qwen on SM120: the EAGLE/MTP draft reads a private NVFP4 copy of the lm_head.

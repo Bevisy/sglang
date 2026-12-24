@@ -964,6 +964,28 @@ class ModelRunner:
                         module.register_buffer(
                             "gb10_hc_" + direction, packed.view(torch.uint8), persistent=False
                         )
+                if (
+                    self.is_draft_worker
+                    and envs.SGLANG_GB10_DRAFT_MOE.get()
+                    and hasattr(module, "w13_weight")
+                    and module.w13_weight.shape == (256, 1024, 2048)
+                    and module.w2_weight.shape == (256, 2048, 512)
+                    and module.w13_weight.dtype == module.w2_weight.dtype == torch.bfloat16
+                    and module.moe_runner_config.is_gated
+                    and module.moe_runner_config.activation == "silu"
+                    and module.moe_runner_config.gemm1_alpha is None
+                    and module.moe_runner_config.gemm1_clamp_limit is None
+                    and module.moe_runner_config.swiglu_limit is None
+                    and not module.moe_runner_config.apply_router_weight_on_input
+                    and not getattr(module.quant_method, "with_bias", True)
+                    and not getattr(module.quant_method, "w13_swiglu_interleaved", True)
+                ):
+                    from sglang.srt.speculative.draft_lm_head_nvfp4 import (
+                        pack_gb10_draft_experts,
+                    )
+
+                    module.gb10_draft_moe = pack_gb10_draft_experts(module)
+                    logger.info("GB10 NVFP4 draft experts: %s", name)
                 fused = getattr(module, "_fused_in_proj_weight", None)
                 weight = getattr(module, "weight", None)
                 if fused is not None and fused.shape == (12352, 2048):

@@ -201,3 +201,24 @@ def refresh_draft_lm_head_from_target(
     if hot_token_id is not None:
         weight = weight[hot_token_id]
     refresh_nvfp4_draft_lm_head(head, weight)
+
+
+@torch.no_grad()
+def pack_gb10_draft_experts(layer: nn.Module) -> nn.Module:
+    """Keep the original BF16 parameters for prefill and larger batches."""
+    from sglang.srt.layers.quantization.marlin_utils_fp4 import (
+        prepare_moe_nvfp4_layer_for_marlin,
+    )
+
+    packed = nn.Module()
+    packed.moe_runner_config = layer.moe_runner_config
+    packed.intermediate_size_per_partition = layer.intermediate_size_per_partition
+    packed.params_dtype = torch.bfloat16
+    for name in ("w13_weight", "w2_weight"):
+        weights = getattr(layer, name)
+        # Each expert needs its own global scale in the Marlin layout.
+        parts = [quantize_nvfp4(w) for w in weights]
+        for suffix, tensors in zip(("", "_scale", "_scale_2"), zip(*parts)):
+            packed.register_buffer(name + suffix, torch.stack(tensors), persistent=False)
+    prepare_moe_nvfp4_layer_for_marlin(packed, group_size=16)
+    return packed

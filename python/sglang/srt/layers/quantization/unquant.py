@@ -2079,6 +2079,33 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase, BaseFusedOp):
     ) -> CombineInput:
         x = dispatch_output.hidden_states
 
+        packed = getattr(layer, "gb10_draft_moe", None)
+        if packed is not None and 1 <= x.shape[0] <= 8 and x.dtype == torch.bfloat16:
+            from sglang.kernels.ops.moe.nvfp4_moe_lowm_sm120 import nvfp4_moe_lowm_sm120
+            from sglang.srt.layers.moe.token_dispatcher import StandardCombineInput
+
+            weights, ids, _ = dispatch_output.topk_output
+            if (
+                ids.shape == weights.shape == (x.shape[0], 8)
+                and ids.dtype == torch.int32
+                and weights.dtype == torch.float32
+                and ids.is_contiguous()
+                and weights.is_contiguous()
+                and x.is_contiguous()
+            ):
+                output = nvfp4_moe_lowm_sm120(
+                    x,
+                    ids,
+                    weights,
+                    packed.w13_weight,
+                    packed.w13_weight_scale,
+                    packed.w13_weight_scale_2,
+                    packed.w2_weight,
+                    packed.w2_weight_scale,
+                    packed.w2_weight_scale_2,
+                )
+                return StandardCombineInput(hidden_states=output)
+
         backend = self.runner.runner_backend
         if backend.is_deep_gemm():
             w13_weight = layer.w13_weight
