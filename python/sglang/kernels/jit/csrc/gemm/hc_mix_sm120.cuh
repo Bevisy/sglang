@@ -28,6 +28,9 @@
 #include <cstdint>
 #include <cuda.h>  // CUDA_VERSION
 #include <cuda_bf16.h>
+#ifdef SGLANG_GB10_HC_FP8
+#include <cuda_fp8.h>
+#endif
 
 namespace sglang::hc_mix_sm120 {
 
@@ -491,6 +494,24 @@ __global__ void __launch_bounds__(kDownThreads)
   }
 }
 
+#ifdef SGLANG_GB10_HC_FP8
+// Expand sixteen E4M3 weights in registers before the existing BF16 MMA.
+__device__ __forceinline__ u32x8 load_hc_fp8(const bf16* base, int index) {
+  uint4 raw = *reinterpret_cast<const uint4*>(reinterpret_cast<const uint8_t*>(base) + index);
+  uint32_t words[] = {raw.x, raw.y, raw.z, raw.w};
+  u32x8 out;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    __nv_fp8x2_storage_t pair = words[i / 2] >> (16 * (i % 2));
+    __half2 h = __nv_cvt_fp8x2_to_halfraw2(pair, __NV_E4M3);
+    float2 v = __half22float2(h);
+    __nv_bfloat162_raw b = __floats2bfloat162_rn(v.x / 128.f, v.y / 128.f);
+    out.v[i] = (uint32_t{b.y} << 16) | b.x;
+  }
+  return out;
+}
+#endif
+
 template <bool FULL_LOW, bool HIGH, bool PDL>
 __global__ void __launch_bounds__(kUpWarps * 32) up_mix_tile_kernel(
     bf16 const* __restrict__ t,
@@ -509,7 +530,11 @@ __global__ void __launch_bounds__(kUpWarps * 32) up_mix_tile_kernel(
   bf16 const* w_ptr = up + static_cast<int64_t>(source) * kRank + quarter * kVector;
 #pragma unroll
   for (int c = 0; c < kUpChunks; ++c) {
+#ifdef SGLANG_GB10_HC_FP8
+    w[c] = load_hc_fp8(up, source * kRank + quarter * kVector + c * kSpan);
+#else
     w[c] = load_weight_now(w_ptr + c * kSpan);
+#endif
   }
   // The next projection starts streaming its weights; it still waits for this grid.
   device::PDLTriggerSecondary<PDL>();

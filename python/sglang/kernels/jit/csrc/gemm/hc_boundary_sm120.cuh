@@ -25,6 +25,11 @@ namespace {
 using namespace sglang::hc_mix_sm120;
 using bf16 = __nv_bfloat16;
 
+#ifdef SGLANG_GB10_HC_FP8
+using ProjectionWeight = uint8_t;
+#else
+using ProjectionWeight = bf16;
+#endif
 constexpr int kInject = kStreams;
 constexpr int kDownBlocks = kRank / kLowMRowsPerBlock;
 constexpr int kInjectBlocks = kInject / kLowMRowsPerBlock;
@@ -219,7 +224,8 @@ __global__ void __launch_bounds__(kNormThreads) boundary_norm_tile_kernel(
   // Pull this boundary's projection weights into L2 while the producer drains.
   int const threads = gridDim.x * kNormThreads;
   int const begin = (blockIdx.x * kNormThreads + tid) * kPrefetchStep;
-  for (int at = begin; at < kWeightBytes; at += threads * kPrefetchStep) {
+  constexpr int bytes = kRank * kWidth * sizeof(ProjectionWeight);
+  for (int at = begin; at < bytes; at += threads * kPrefetchStep) {
     prefetch_l2(reinterpret_cast<char const*>(down) + at);
     prefetch_l2(reinterpret_cast<char const*>(up) + at);
   }
@@ -298,6 +304,12 @@ __global__ void __launch_bounds__(kDownThreads) boundary_down_tile_kernel(
   bf16 const* w_ptr = (is_inject ? inject : down) + static_cast<int64_t>(first + group) * kWidth + column;
 #pragma unroll
   for (int c = 0; c < kDownChunks; ++c) {
+#ifdef SGLANG_GB10_HC_FP8
+    if (!is_inject) {
+      w[c] = group < R ? load_hc_fp8(down, (first + group) * kWidth + column + c * kSpan) : u32x8{};
+      continue;
+    }
+#endif
     w[c] = group < R ? load_weight_now(w_ptr + c * kSpan) : u32x8{};
   }
   device::PDLTriggerSecondary<true>();
@@ -406,7 +418,8 @@ inline void launch_boundary_tile(BoundaryOperands const& o) {
 }
 
 // Measured on RTX PRO 6000: the tile path is faster from 2 rows (4 rows 9.3 vs 13.1 us).
-constexpr int kTileMinRows = 2;
+// Packed projections are supported by the tiled path only.
+constexpr int kTileMinRows = std::is_same_v<ProjectionWeight, bf16> ? 2 : 1;
 
 template <bool COMBINE>
 inline void dispatch_boundary_tile(BoundaryOperands const& o) {
@@ -490,8 +503,8 @@ inline void hc_boundary(
   int const m = static_cast<int>(rows.unwrap());
   host::RuntimeCheck(m >= 1 && m <= kMaxRows, "hc_boundary_sm120: unsupported row count");
   TensorMatcher({kWidth}).with_dtype<bf16>().with_device(device).ensure_alignment(32).verify(norm_w);
-  TensorMatcher({kRank, kWidth}).with_dtype<bf16>().with_device(device).ensure_alignment(32).verify(down);
-  TensorMatcher({kWidth, kRank}).with_dtype<bf16>().with_device(device).ensure_alignment(32).verify(up);
+  TensorMatcher({kRank, kWidth}).with_dtype<ProjectionWeight>().with_device(device).ensure_alignment(32).verify(down);
+  TensorMatcher({kWidth, kRank}).with_dtype<ProjectionWeight>().with_device(device).ensure_alignment(32).verify(up);
   TensorMatcher({rows, kRank}).with_dtype<bf16>().with_device(device).ensure_alignment(32).verify(t);
   TensorMatcher({rows, kHidden}).with_dtype<bf16>().with_device(device).verify(out);
   if (combine) {

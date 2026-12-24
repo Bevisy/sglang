@@ -473,6 +473,8 @@ class GatedResidual(nn.Module):
             and hyper_input.is_contiguous()
         ):
             return None
+        if hasattr(self, "gb10_hc_down"):
+            down, up = self.gb10_hc_down, self.gb10_hc_up
         mixed, combined, normed, gate = hc_boundary_sm120(
             source,
             self.hc_norm.weight,

@@ -946,8 +946,24 @@ class ModelRunner:
             from sglang.srt.speculative.draft_lm_head_nvfp4 import _marlin_nvfp4
             from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
             # GB10 experiment: static weights only, no online weight updates.
+            from sglang.srt.layers.hyperconnection import GatedResidual
+
             counts = {}
+            hc_clipped = []
             for name, module in list(self.model.named_modules()):
+                if (
+                    envs.SGLANG_GB10_HC_FP8.get()
+                    and isinstance(module, GatedResidual)
+                    and getattr(module, "_sm120_boundary_ok", False)
+                ):
+                    for direction in ("down", "up"):
+                        w = getattr(module, "input_mix_weight_" + direction).weight
+                        scaled = w.detach() * 128
+                        hc_clipped.append((scaled.abs() > 448).sum())
+                        packed = scaled.clamp(-448, 448).to(torch.float8_e4m3fn)
+                        module.register_buffer(
+                            "gb10_hc_" + direction, packed.view(torch.uint8), persistent=False
+                        )
                 fused = getattr(module, "_fused_in_proj_weight", None)
                 weight = getattr(module, "weight", None)
                 if fused is not None and fused.shape == (12352, 2048):
@@ -962,6 +978,12 @@ class ModelRunner:
                     module.gb10_packed = _marlin_nvfp4(weight.detach())
                     shape = tuple(weight.shape)
                     counts[shape] = counts.get(shape, 0) + 1
+            if hc_clipped:
+                logger.info(
+                    "GB10 HC FP8 projections=%d clipped=%d",
+                    len(hc_clipped),
+                    torch.stack(hc_clipped).sum().item(),
+                )
             logger.info("GB10 NVFP4 projection counts: %s", counts)
         self._prepare_loaded_model()
 

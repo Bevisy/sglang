@@ -20,9 +20,10 @@ _MAX_ROWS = 16
 
 
 @cache_once
-def _module() -> Module:
+def _module(fp8: bool = False) -> Module:
     return load_jit(
-        "hc_boundary_sm120",
+        "hc_boundary_sm120_fp8" if fp8 else "hc_boundary_sm120",
+        extra_cuda_cflags=["-DSGLANG_GB10_HC_FP8"] if fp8 else [],
         cuda_files=["gemm/hc_boundary_sm120.cuh"],
         cuda_wrappers=[
             ("hc_boundary", "sglang::hc_boundary_sm120::hc_boundary"),
@@ -66,7 +67,7 @@ def hc_boundary_sm120(
             copy_back, x_out = x_out, torch.empty_like(x)
     else:
         y, gate_in, x_out = x, x, x
-    _module().hc_boundary(
+    _module(down.dtype == torch.uint8).hc_boundary(
         x,
         y,
         gate_in,
