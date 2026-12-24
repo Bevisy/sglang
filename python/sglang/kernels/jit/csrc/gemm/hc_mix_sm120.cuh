@@ -505,7 +505,7 @@ __device__ __forceinline__ u32x8 load_hc_fp8(const bf16* base, int index) {
     __nv_fp8x2_storage_t pair = words[i / 2] >> (16 * (i % 2));
     __half2 h = __nv_cvt_fp8x2_to_halfraw2(pair, __NV_E4M3);
     float2 v = __half22float2(h);
-    __nv_bfloat162_raw b = __floats2bfloat162_rn(v.x / 128.f, v.y / 128.f);
+    __nv_bfloat162_raw b = __floats2bfloat162_rn(v.x / 32.f, v.y / 32.f);
     out.v[i] = (uint32_t{b.y} << 16) | b.x;
   }
   return out;

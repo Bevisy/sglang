@@ -22,7 +22,7 @@ _MAX_ROWS = 16
 @cache_once
 def _module(fp8: bool = False) -> Module:
     return load_jit(
-        "hc_boundary_sm120_fp8" if fp8 else "hc_boundary_sm120",
+        "hc_boundary_sm120_fp8_s32" if fp8 else "hc_boundary_sm120",
         extra_cuda_cflags=["-DSGLANG_GB10_HC_FP8"] if fp8 else [],
         cuda_files=["gemm/hc_boundary_sm120.cuh"],
         cuda_wrappers=[

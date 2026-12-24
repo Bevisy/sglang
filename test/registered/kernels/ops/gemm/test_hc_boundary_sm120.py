@@ -194,10 +194,10 @@ def test_fp8_hc_boundary_matches_expanded_weights(rows):
     x = torch.randn(rows, 8192, device="cuda", dtype=torch.bfloat16, generator=gen)
     y = torch.randn(rows, 2048, device="cuda", dtype=torch.bfloat16, generator=gen)
     gate = torch.randn(rows, 4, device="cuda", generator=gen)
-    packed = [(w[k] * 128).to(torch.float8_e4m3fn) for k in ("down", "up")]
+    packed = [(w[k] * 32).to(torch.float8_e4m3fn) for k in ("down", "up")]
     for pending in [None, (y, gate)]:
         ref = hc_boundary_sm120(
-            x, w["norm_w"], *(p.bfloat16() / 128 for p in packed), w["inject"], EPS, pending
+            x, w["norm_w"], *(p.bfloat16() / 32 for p in packed), w["inject"], EPS, pending
         )
         out = hc_boundary_sm120(
             x, w["norm_w"], *(p.view(torch.uint8) for p in packed), w["inject"], EPS, pending

@@ -958,7 +958,7 @@ class ModelRunner:
                 ):
                     for direction in ("down", "up"):
                         w = getattr(module, "input_mix_weight_" + direction).weight
-                        scaled = w.detach() * 128
+                        scaled = w.detach() * 32
                         hc_clipped.append((scaled.abs() > 448).sum())
                         packed = scaled.clamp(-448, 448).to(torch.float8_e4m3fn)
                         module.register_buffer(
