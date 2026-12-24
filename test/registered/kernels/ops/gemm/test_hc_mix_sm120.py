@@ -19,7 +19,7 @@ register_cuda_ci(est_time=30, stage="base-b", runner_config="1-gpu-small")
 
 # A marker, not pytest.skip(): the suite runs this file as a script.
 pytestmark = pytest.mark.skipif(
-    not (torch.cuda.is_available() and torch.cuda.get_device_capability() == (12, 0)),
+    not (torch.cuda.is_available() and torch.cuda.get_device_capability() in ((12, 0), (12, 1))),
     reason="SM120 required",
 )
 

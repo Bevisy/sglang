@@ -211,8 +211,8 @@ class TestDraftHeadPlacement(CustomTestCase):
             make_nvfp4_draft_lm_head(_head(), memory_saver_adapter=Adapter())
         self.assertEqual(regions, [(GPU_MEMORY_TYPE_WEIGHTS, True)])
 
-    def test_only_sm_12_0_gets_the_packed_copy(self):
-        """SM 12.1 (DGX Spark) keeps the draft on the shared BF16 head."""
+    def test_sm_12_0_and_12_1_get_the_packed_copy(self):
+        """SM 12.1 (DGX Spark) also supports a private packed draft head."""
         head = _head()
         with (
             mock.patch(
@@ -223,7 +223,7 @@ class TestDraftHeadPlacement(CustomTestCase):
                 return_value=4,
             ),
         ):
-            for capability, expected in (((12, 0), True), ((12, 1), False)):
+            for capability, expected in (((12, 0), True), ((12, 1), True), ((9, 0), False)):
                 with mock.patch(
                     "torch.cuda.get_device_capability", return_value=capability
                 ):

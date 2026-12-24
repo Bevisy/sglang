@@ -55,7 +55,7 @@ def derived_weights_region(
 
 
 def nvfp4_draft_lm_head_applies(head: nn.Module) -> bool:
-    """A BF16 ParallelLMHead of a Qwen draft on SM 12.0 (not 12.1), unless disabled."""
+    """A BF16 ParallelLMHead of a Qwen draft on SM 12.0 or 12.1, unless disabled."""
     from sglang.srt.layers.quantization.unquant import sm120_qwen_request_rows
     from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 
@@ -65,7 +65,7 @@ def nvfp4_draft_lm_head_applies(head: nn.Module) -> bool:
         and isinstance(head, ParallelLMHead)
         and head.weight.dtype == torch.bfloat16
         and head.weight.is_cuda
-        and torch.cuda.get_device_capability(head.weight.device) == (12, 0)
+        and torch.cuda.get_device_capability(head.weight.device) in ((12, 0), (12, 1))
     )
 
 

@@ -1854,6 +1854,9 @@ class LogitsProcessor(nn.Module):
         *,
         out: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        if hasattr(lm_head, "gb10_packed"):
+            from sglang.srt.speculative.draft_lm_head_nvfp4 import Nvfp4DraftLmHeadMethod
+            return Nvfp4DraftLmHeadMethod().apply(lm_head.gb10_packed, hidden_states, embedding_bias)
         quant_method = getattr(lm_head, "quant_method", None)
         if hasattr(lm_head, "set_lora") and hasattr(lm_head, "apply_lora"):
             # This is a LoRA-wrapped module, use its forward method

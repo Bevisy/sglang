@@ -299,7 +299,7 @@ def _use_nvfp4_moe_lowm_sm120(hidden_states: torch.Tensor) -> bool:
         and hidden_states.is_cuda
         and hidden_states.dtype == torch.bfloat16
         and hidden_states.is_contiguous()
-        and torch.cuda.get_device_capability(hidden_states.device) == (12, 0)
+        and torch.cuda.get_device_capability(hidden_states.device) in ((12, 0), (12, 1))
         and not torch.compiler.is_compiling()
     )
 
