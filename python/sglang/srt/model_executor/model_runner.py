@@ -934,6 +934,35 @@ class ModelRunner:
         self.init_token_oracle()
         self.sampler = create_sampler()
         self.load_model()
+        if (
+            type(self.model).__name__ in (
+                "Qwen4ExpForConditionalGeneration",
+                "Qwen4ExpForCausalLMMTP",
+            )
+            and torch.cuda.is_available()
+            and torch.cuda.get_device_capability() == (12, 1)
+            and "NVFP4" in str(self.server_args.model_path).upper()
+        ):
+            from sglang.srt.speculative.draft_lm_head_nvfp4 import _marlin_nvfp4
+            from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
+            # GB10 experiment: static weights only, no online weight updates.
+            counts = {}
+            for name, module in list(self.model.named_modules()):
+                fused = getattr(module, "_fused_in_proj_weight", None)
+                weight = getattr(module, "weight", None)
+                if fused is not None and fused.shape == (12352, 2048):
+                    weight = fused
+                elif (name != "lm_head" or self.is_draft_worker) and not (
+                    isinstance(getattr(module, "quant_method", None), UnquantizedLinearMethod)
+                    and weight is not None and weight.shape in ((2048, 4096), (9216, 2048), (2048, 2048))
+                    and name.startswith("model.layers.")
+                ):
+                    continue
+                if weight.dtype == torch.bfloat16 and weight.is_cuda:
+                    module.gb10_packed = _marlin_nvfp4(weight.detach())
+                    shape = tuple(weight.shape)
+                    counts[shape] = counts.get(shape, 0) + 1
+            logger.info("GB10 NVFP4 projection counts: %s", counts)
         self._prepare_loaded_model()
 
     @_in_model_scope

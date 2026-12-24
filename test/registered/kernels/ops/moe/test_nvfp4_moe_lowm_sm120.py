@@ -12,8 +12,8 @@ from sglang.test.ci.ci_register import register_cuda_ci
 
 register_cuda_ci(est_time=60, stage="base-b", runner_config="1-gpu-small")
 
-if not (torch.cuda.is_available() and torch.cuda.get_device_capability() == (12, 0)):
-    pytest.skip("SM120 required", allow_module_level=True)
+if not (torch.cuda.is_available() and torch.cuda.get_device_capability() in ((12, 0), (12, 1))):
+    pytest.skip("SM120 or SM121 required", allow_module_level=True)
 
 E, H, I, TOPK = 32, 2048, 512, 8
 E2M1 = [0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6]

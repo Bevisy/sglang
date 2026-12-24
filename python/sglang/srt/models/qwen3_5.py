@@ -884,6 +884,10 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         )
 
     def _forward_input_proj(self, hidden_states: torch.Tensor):
+        if hasattr(self, "gb10_packed"):
+            from sglang.srt.speculative.draft_lm_head_nvfp4 import Nvfp4DraftLmHeadMethod
+            out = Nvfp4DraftLmHeadMethod().apply(self.gb10_packed, hidden_states)
+            return out[:, :self._fused_in_proj_qkvz_width], out[:, self._fused_in_proj_qkvz_width:]
         if _use_aiter and self._fused_in_proj_weight is not None:
             # Unquantized BF16 projections consume the bf16 side of the fused
             # AR+RMSNorm tuple; one aiter GEMM replaces the two separate

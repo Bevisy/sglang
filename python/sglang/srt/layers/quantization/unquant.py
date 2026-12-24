@@ -1179,6 +1179,9 @@ class UnquantizedLinearMethod(_UnquantizedWeightMixin, LinearMethodBase):
         x: torch.Tensor,
         bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        if hasattr(layer, "gb10_packed"):
+            from sglang.srt.speculative.draft_lm_head_nvfp4 import Nvfp4DraftLmHeadMethod
+            return Nvfp4DraftLmHeadMethod().apply(layer.gb10_packed, x, bias)
         # _skip_aiter_unquant marks deterministic mode; the TLX plan also varies with M.
         if (
             _use_tlx_gemm
