@@ -87,7 +87,9 @@ def _routes(tokens, shared, gen):
 
 # 4 tokens takes the 16-warp gate_up, 5..8 the 8-warp one; shared experts give
 # an expert more than one routed row.
-@pytest.mark.parametrize("tokens,shared", [(2, 0), (4, 3), (5, 0), (8, 4)])
+@pytest.mark.parametrize(
+    "tokens,shared", [(2, 0), (3, 0), (3, 4), (3, 8), (4, 3), (5, 0), (8, 4)]
+)
 @torch.inference_mode()
 def test_nvfp4_moe_lowm_matches_dequantized_reference(layer, tokens, shared):
     (w13, s13, g13, w2, s2, g2), (rw13, rs13, rg13, rw2, rs2, rg2) = layer
@@ -131,15 +133,19 @@ def test_nvfp4_moe_lowm_dropped_routes(layer, tokens):
             a = torch.nn.functional.silu(h[:I]) * h[I:]
             ref[m] += weights[m, k] * (_dequant(rw2, rs2, rg2, e) @ a)
     assert torch.equal(out[-1], torch.zeros_like(out[-1]))
+    ids.fill_(-1)
+    empty = nvfp4_moe_lowm_sm120(x, ids, weights, w13, s13, g13, w2, s2, g2)
+    assert torch.equal(empty, torch.zeros_like(empty))
     assert (out.float() - ref).abs().max() <= 0.02 * ref.abs().max()
 
 
 @torch.inference_mode()
-def test_nvfp4_moe_lowm_cuda_graph(layer):
+@pytest.mark.parametrize("tokens", [3, 8])
+def test_nvfp4_moe_lowm_cuda_graph(layer, tokens):
     (w13, s13, g13, w2, s2, g2), _ = layer
     gen = torch.Generator(device="cuda").manual_seed(99)
-    x = (torch.randn(8, H, device="cuda", generator=gen) * 0.5).to(torch.bfloat16)
-    ids, weights = _routes(8, 2, gen)
+    x = (torch.randn(tokens, H, device="cuda", generator=gen) * 0.5).to(torch.bfloat16)
+    ids, weights = _routes(tokens, 2, gen)
     expected = nvfp4_moe_lowm_sm120(x, ids, weights, w13, s13, g13, w2, s2, g2)
     g = torch.cuda.CUDAGraph()
     with torch.cuda.graph(g):

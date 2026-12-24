@@ -17,7 +17,6 @@
 #include <sgl_kernel/tensor.h>
 
 #include <sgl_kernel/utils.cuh>
-#include <sgl_kernel/warp.cuh>
 
 #include <cstdint>
 #include <cuda_bf16.h>
@@ -108,17 +107,13 @@ __device__ __forceinline__ uint2 ldg_scale(const uint8_t* p) {
   return r;
 }
 
-__device__ __forceinline__ void prefetch_l2(const void* p) {
-  asm volatile("prefetch.global.L2 [%0];" ::"l"(p));
-}
-
 // An id outside [0, num_experts) is a dropped route (-1 marks padding): it gets no
 // slot and adds zero to its token.
 __device__ __forceinline__ bool is_routed(int id, int num_experts) {
   return static_cast<unsigned>(id) < static_cast<unsigned>(num_experts);
 }
 
-// Routed experts in ascending id order: slot -> expert, routes (token * 8 + k),
+// Dense routing table: slot -> expert, routes (token * 8 + k),
 // sized for kTok tokens.
 template <int kTok>
 struct Routing {
@@ -127,8 +122,6 @@ struct Routing {
   int expert[kRoutes];
   int count[kRoutes];
   int route[kRoutes][kTok];
-  int slot_of[kRoutes];
-  int row_of[kRoutes];
 };
 
 // Warp 0 fills the table for up to 32 routes.
@@ -139,14 +132,12 @@ __device__ __forceinline__ void build_routing_warp(const int* topk_ids, int rout
   bool const valid = is_routed(raw, num_experts);
   int const id = valid ? raw : 0x7fffffff;
   unsigned const same = __match_any_sync(kFull, id);
-  bool const first = valid && (__ffs(same) - 1) == lane;
-  int rank = 0;
-#pragma unroll
-  for (int j = 0; j < 32; ++j) {
-    int const other = device::warp::broadcast(id, j);
-    bool const other_first = device::warp::broadcast(first, j);
-    rank += (other_first && other < id) ? 1 : 0;
-  }
+  // Slots are private to each CTA. Number them by first appearance; the
+  // final reduction still reads the original top-k route order.
+  int const leader = __ffs(same) - 1;
+  bool const first = valid && leader == lane;
+  unsigned const firsts = __ballot_sync(kFull, first);
+  int const rank = __popc(firsts & ((1u << leader) - 1u));
   int const pos = __popc(same & ((1u << lane) - 1u));
   if (first) {
     r.expert[rank] = id;
@@ -154,10 +145,7 @@ __device__ __forceinline__ void build_routing_warp(const int* topk_ids, int rout
   }
   if (valid) {
     r.route[rank][pos] = lane;
-    r.slot_of[lane] = rank;
-    r.row_of[lane] = pos;
   }
-  unsigned const firsts = __ballot_sync(kFull, first);
   if (lane == 0) r.slots = __popc(firsts);
 }
 
@@ -195,8 +183,6 @@ build_routing(const int* topk_ids, int routes, int num_experts, Routing<kTok>& r
       r.count[rank] = count;
     }
     r.route[rank][pos] = i;
-    r.slot_of[i] = rank;
-    r.row_of[i] = pos;
   }
   if (i == 0) {
     int slots = 0;
@@ -336,21 +322,15 @@ __global__ void __launch_bounds__(kThreads) down_kernel(
   int const unit = blockIdx.x * kWarps + warp;
   bool const active = unit < r.slots * kDownNTiles;
   int const n_tile = unit % kDownNTiles;
-  int const slot = active ? unit / kDownNTiles : 0;
-  int const expert = r.expert[slot];
-  int const count = r.count[slot];
-  const uint32_t* w = weight + expert * kDownExpertWords + n_tile * kTileWords;
-  const uint8_t* s = scales + static_cast<int64_t>(expert) * kDownKTiles * kHidden + n_tile * kTileN;
-  if (active) {
-    for (int kt = lane >> 2; kt < kDownKTiles; kt += 8) {
-      prefetch_l2(w + static_cast<int64_t>(kt) * kDownNTiles * kTileWords + (lane & 3) * 32);
-      if ((lane & 3) == 0) prefetch_l2(s + kt * kHidden);
-    }
-  }
   device::PDLWaitPrimary<true>();
   device::PDLTriggerSecondary<true>();
   if (!active) return;
 
+  int const slot = unit / kDownNTiles;
+  int const expert = r.expert[slot];
+  int const count = r.count[slot];
+  const uint32_t* w = weight + expert * kDownExpertWords + n_tile * kTileWords;
+  const uint8_t* s = scales + static_cast<int64_t>(expert) * kDownKTiles * kHidden + n_tile * kTileN;
   int const route = g < count ? r.route[slot][g] : -1;
   const __nv_bfloat16* arow = act + (route >= 0 ? route : 0) * kInter + 2 * t;
   const uint32_t* wl = w + lane * 4;
