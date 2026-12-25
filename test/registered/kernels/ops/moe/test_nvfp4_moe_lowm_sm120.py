@@ -148,6 +148,27 @@ def test_nvfp4_moe_lowm_cuda_graph(layer):
     assert torch.equal(captured, expected)
 
 
+@torch.inference_mode()
+def test_verify_replay_changes_expert_slots(layer):
+    packed, _ = layer
+    gen = torch.Generator(device="cuda").manual_seed(773)
+    x = torch.randn(3, H, device="cuda", dtype=torch.bfloat16, generator=gen)
+    ids, weights = _routes(3, 4, gen)
+    ids[0, ::2] = -1
+    ref = nvfp4_moe_lowm_sm120(x, ids, weights, *packed)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = nvfp4_moe_lowm_sm120(x, ids, weights, *packed)
+    # Reversing token order moves expert leaders without changing top-k order.
+    for buf in (x, ids, weights):
+        buf.copy_(buf.flip(0))
+    graph.replay()
+    assert torch.equal(out, ref.flip(0))
+    ids.fill_(-1)
+    graph.replay()
+    assert torch.count_nonzero(out).item() == 0
+
+
 def test_dispatch_is_qwen_one_request(monkeypatch):
     from sglang.srt.layers.moe.fused_moe_triton.fused_marlin_moe import (
         _use_nvfp4_moe_lowm_sm120,
