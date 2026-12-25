@@ -376,6 +376,7 @@ class Envs:
     SGLANG_ENABLE_QWEN4_PLE_FUSION = EnvBool(True)
     # Qwen4 on SM120: fold each gated hyper-connection combine into the next
     # stage's mix for 1..16 rows (decode and speculative verify).
+    SGLANG_GB10_NVFP4_MSE = EnvBool(False)
     SGLANG_GB10_FP8_PROJECTIONS = EnvStr("")
     SGLANG_GB10_DRAFT_MOE = EnvBool(False)
     SGLANG_GB10_HC_FP8 = EnvBool(False)

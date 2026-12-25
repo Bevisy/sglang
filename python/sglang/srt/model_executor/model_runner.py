@@ -954,6 +954,7 @@ class ModelRunner:
             )
 
             fp8_shapes = gb10_fp8_shapes(envs.SGLANG_GB10_FP8_PROJECTIONS.get())
+            mse = not self.is_draft_worker and envs.SGLANG_GB10_NVFP4_MSE.get()
             fp8_counts = {}
             counts = {}
             hc_clipped = []
@@ -1009,7 +1010,7 @@ class ModelRunner:
                         module.gb10_packed = pack_gb10_fp8(weight.detach())
                         fp8_counts[shape] = fp8_counts.get(shape, 0) + 1
                         continue
-                    module.gb10_packed = _marlin_nvfp4(weight.detach())
+                    module.gb10_packed = _marlin_nvfp4(weight.detach(), mse=mse)
                     counts[shape] = counts.get(shape, 0) + 1
             if fp8_shapes and not self.is_draft_worker:
                 if fp8_shapes != set(fp8_counts):
@@ -1021,7 +1022,7 @@ class ModelRunner:
                     len(hc_clipped),
                     torch.stack(hc_clipped).sum().item(),
                 )
-            logger.info("GB10 NVFP4 projection counts: %s", counts)
+            logger.info("GB10 NVFP4 projection counts: %s mse=%s", counts, mse)
         self._prepare_loaded_model()
 
     @_in_model_scope

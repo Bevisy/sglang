@@ -1,7 +1,7 @@
-"""A draft-private NVFP4 copy of the lm_head for MTP drafts on SM120.
+"""Marlin packing for draft heads and static GB10 Qwen4 projections.
 
-The draft reads the full lm_head once per draft step. The target keeps its own
-BF16 head for verification, so only the acceptance length can change.
+Draft-only copies leave the verification head unchanged. The GB10 NVFP4
+target path separately packs selected projections and can change logits.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def nvfp4_draft_lm_head_applies(head: nn.Module) -> bool:
 
 @torch.no_grad()
 def quantize_nvfp4(
-    weight: torch.Tensor, *, chunk_rows: int = 4096
+    weight: torch.Tensor, *, chunk_rows: int = 4096, mse: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """[N, K] float weight -> ModelOpt NVFP4 (packed [N, K/2] uint8, e4m3 [N, K/16], fp32 decode scale)."""
     rows, cols = weight.shape
@@ -82,6 +82,8 @@ def quantize_nvfp4(
         amax > 0, amax / (_E4M3_MAX * _FP4_MAX), torch.ones_like(amax)
     )
     midpoints = torch.tensor(_E2M1_MIDPOINTS, device=weight.device)
+    if mse:
+        levels = weight.new_tensor((0, 0.5, 1, 1.5, 2, 3, 4, 6), dtype=torch.float32)
     packed = torch.empty(rows, cols // 2, dtype=torch.uint8, device=weight.device)
     block_scales = torch.empty(
         rows, cols // _BLOCK, dtype=torch.float8_e4m3fn, device=weight.device
@@ -89,6 +91,25 @@ def quantize_nvfp4(
     for start in range(0, rows, chunk_rows):
         w = weight[start : start + chunk_rows].float().view(-1, cols // _BLOCK, _BLOCK)
         scale = (w.abs().amax(-1) / _FP4_MAX / global_scale).to(torch.float8_e4m3fn)
+        if mse:
+            # Evaluate *rounded* E4M3 candidates, including the original
+            # absmax scale. Keep the original on ties (including zero blocks).
+            codes = scale.view(torch.uint8).to(torch.int16)
+            best = codes
+            best_error = None
+            for offset in (0, -1, 1, -2, 4, 5):
+                candidate = (codes + offset).clamp(0, 126)
+                step = candidate.byte().view(torch.float8_e4m3fn).float() * global_scale
+                step = step.unsqueeze(-1)
+                q = torch.where(step > 0, w.abs() / step, 0.0)
+                approx = levels[torch.bucketize(q, midpoints)] * step
+                error = (w.abs() - approx).square().sum(-1)
+                if best_error is None:
+                    best_error = error
+                else:
+                    best = torch.where(error < best_error, candidate, best)
+                    best_error = torch.minimum(error, best_error)
+            scale = best.byte().view(torch.float8_e4m3fn)
         block_scales[start : start + chunk_rows] = scale
         step = (scale.float() * global_scale).unsqueeze(-1)
         q = torch.where(step > 0, w / step, torch.zeros_like(w))
@@ -136,9 +157,9 @@ class Nvfp4DraftLmHeadMethod(QuantizeMethodBase):
         )
 
 
-def _marlin_nvfp4(weight: torch.Tensor) -> nn.Module:
+def _marlin_nvfp4(weight: torch.Tensor, *, mse: bool = False) -> nn.Module:
     """Quantize `weight` and repack it into the NVFP4 Marlin layout."""
-    packed, block_scales, global_scale = quantize_nvfp4(weight)
+    packed, block_scales, global_scale = quantize_nvfp4(weight, mse=mse)
     layer = nn.Module()
     layer.weight = nn.Parameter(packed, requires_grad=False)
     layer.weight_scale = nn.Parameter(block_scales, requires_grad=False)
@@ -236,6 +257,7 @@ def pack_gb10_draft_experts(layer: nn.Module) -> nn.Module:
             packed.register_buffer(name + suffix, torch.stack(tensors), persistent=False)
     prepare_moe_nvfp4_layer_for_marlin(packed, group_size=16)
     return packed
+
 
 def gb10_fp8_shapes(spec: str) -> set[tuple[int, int]]:
     """Select static Qwen4-35B target projections. Never changes the draft."""

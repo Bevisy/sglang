@@ -41,3 +41,26 @@ def test_marlin_fp8(group):
         ref = (rows / s).clamp(-448, 448).to(torch.float8_e4m3fn).float() * s
         torch.testing.assert_close(y[:, idx].float(), x.float() @ ref.T, atol=0.025, rtol=0.02)
         assert torch.isfinite(y).all() and not y[:, 0].any()
+
+
+@pytest.mark.parametrize("zero", [False, True])
+def test_fp4_mse(zero):
+    from sglang.srt.speculative.draft_lm_head_nvfp4 import quantize_nvfp4
+
+    w = torch.randn(31, 256, generator=torch.Generator().manual_seed(908)).bfloat16()
+    w[0].zero_()
+    if zero:
+        w.zero_()
+
+    def block_error(mse):
+        data, scales, global_scale = quantize_nvfp4(w, chunk_rows=7, mse=mse)
+        codes = torch.stack((data & 15, data >> 4), -1).reshape(31, -1, 16)
+        levels = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6])
+        weights = levels[(codes & 7).long()] * torch.where(codes < 8, 1, -1)
+        weights *= (scales.float() * global_scale).unsqueeze(-1)
+        return (weights - w.float().view_as(weights)).square().sum(-1)
+
+    old, new = block_error(False), block_error(True)
+    assert (new <= old).all()
+    if not zero:
+        assert new.mean() < old.mean()
