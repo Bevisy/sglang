@@ -110,6 +110,20 @@ class Nvfp4DraftLmHeadMethod(QuantizeMethodBase):
         x: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if getattr(layer, "gb10_fp8", False):
+            from sglang.srt.layers.quantization.marlin_utils_fp8 import (
+                apply_fp8_marlin_linear,
+            )
+
+            return apply_fp8_marlin_linear(
+                input=x,
+                weight=layer.weight,
+                weight_scale=layer.weight_scale,
+                workspace=layer.workspace,
+                size_n=layer.output_size_per_partition,
+                size_k=layer.input_size_per_partition,
+                bias=bias,
+            )
         return apply_fp4_marlin_linear(
             input=x,
             weight=layer.weight,
@@ -222,3 +236,44 @@ def pack_gb10_draft_experts(layer: nn.Module) -> nn.Module:
             packed.register_buffer(name + suffix, torch.stack(tensors), persistent=False)
     prepare_moe_nvfp4_layer_for_marlin(packed, group_size=16)
     return packed
+
+def gb10_fp8_shapes(spec: str) -> set[tuple[int, int]]:
+    """Select static Qwen4-35B target projections. Never changes the draft."""
+    shapes = {
+        "gdn": (12352, 2048),
+        "qkv": (9216, 2048),
+        "out": (2048, 4096),
+        "square": (2048, 2048),
+        "head": (248320, 2048),
+    }
+    if not spec:
+        return set()
+    names = set(spec.split(","))
+    if not names <= shapes.keys():
+        raise ValueError(f"Unknown GB10 FP8 projections: {names - shapes.keys()}")
+    return {shapes[name] for name in names}
+
+
+@torch.no_grad()
+def pack_gb10_fp8(weight: torch.Tensor) -> nn.Module:
+    """Per-output-channel E4M3, BF16 activations. Keep scratch bounded for lm_head."""
+    from sglang.srt.layers.quantization.marlin_utils_fp8 import (
+        prepare_fp8_layer_for_marlin,
+    )
+
+    layer = nn.Module()
+    layer.output_size_per_partition, layer.input_size_per_partition = weight.shape
+    layer.orig_dtype = weight.dtype
+    packed = torch.empty_like(weight, dtype=torch.float8_e4m3fn)
+    scales = torch.empty(weight.shape[0], device=weight.device, dtype=weight.dtype)
+    for start in range(0, weight.shape[0], 4096):
+        rows = slice(start, start + 4096)
+        w = weight[rows].float()
+        scale = w.abs().amax(dim=1) / _E4M3_MAX
+        scales[rows] = torch.where(scale > 0, scale, 1.0)
+        packed[rows] = (w / scales[rows, None].float()).clamp(-_E4M3_MAX, _E4M3_MAX)
+    layer.weight = nn.Parameter(packed, requires_grad=False)
+    layer.weight_scale = nn.Parameter(scales, requires_grad=False)
+    prepare_fp8_layer_for_marlin(layer, size_k_first=False)
+    layer.gb10_fp8 = True
+    return layer

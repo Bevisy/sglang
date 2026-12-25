@@ -948,6 +948,13 @@ class ModelRunner:
             # GB10 experiment: static weights only, no online weight updates.
             from sglang.srt.layers.hyperconnection import GatedResidual
 
+            from sglang.srt.speculative.draft_lm_head_nvfp4 import (
+                gb10_fp8_shapes,
+                pack_gb10_fp8,
+            )
+
+            fp8_shapes = gb10_fp8_shapes(envs.SGLANG_GB10_FP8_PROJECTIONS.get())
+            fp8_counts = {}
             counts = {}
             hc_clipped = []
             for name, module in list(self.model.named_modules()):
@@ -997,9 +1004,17 @@ class ModelRunner:
                 ):
                     continue
                 if weight.dtype == torch.bfloat16 and weight.is_cuda:
-                    module.gb10_packed = _marlin_nvfp4(weight.detach())
                     shape = tuple(weight.shape)
+                    if not self.is_draft_worker and shape in fp8_shapes:
+                        module.gb10_packed = pack_gb10_fp8(weight.detach())
+                        fp8_counts[shape] = fp8_counts.get(shape, 0) + 1
+                        continue
+                    module.gb10_packed = _marlin_nvfp4(weight.detach())
                     counts[shape] = counts.get(shape, 0) + 1
+            if fp8_shapes and not self.is_draft_worker:
+                if fp8_shapes != set(fp8_counts):
+                    raise ValueError(f"Missing GB10 FP8 projections: {fp8_shapes - set(fp8_counts)}")
+                logger.info("GB10 FP8 projections: %s", fp8_counts)
             if hc_clipped:
                 logger.info(
                     "GB10 HC FP8 projections=%d clipped=%d",
