@@ -290,12 +290,12 @@ def _fused_mamba_state_scatter_with_mask_kernel(
     pid_layer = tl.program_id(1).to(tl.int64)
     pid_block = tl.program_id(2).to(tl.int64)
 
+    src_idx = pid_req.to(tl.int64)
+    if src_indices_raw_ptr is not None:
+        src_idx = tl.load(src_indices_raw_ptr + pid_req).to(tl.int64)
     if track_ptr is not None:
         # Single request only: track writes last, even for an aliased slot.
-        row = pid_req.to(tl.int64)
-        if src_indices_raw_ptr is not None:
-            row = tl.load(src_indices_raw_ptr).to(tl.int64)
-        if row < 0 or row >= src_req_size:
+        if src_idx < 0 or src_idx >= src_req_size:
             return
         step = tl.load(step_indices_raw_ptr).to(tl.int64)
         slot = tl.load(dst_indices_raw_ptr).to(tl.int64)
@@ -307,7 +307,7 @@ def _fused_mamba_state_scatter_with_mask_kernel(
         track = track & (target >= 0) & (target < dst_req_size)
         offsets = pid_block * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
         mask = offsets < elem_per_entry
-        src_base = src_ptr + pid_layer * src_layer_stride + row * src_req_stride
+        src_base = src_ptr + pid_layer * src_layer_stride + src_idx * src_req_stride
         dst_base = dst_ptr + pid_layer * dst_layer_stride
         if commit:
             data = tl.load(src_base + step * src_step_stride + offsets, mask)
@@ -329,8 +329,6 @@ def _fused_mamba_state_scatter_with_mask_kernel(
 
     # Load destination index
     dst_idx = tl.load(dst_indices_raw_ptr + pid_req).to(tl.int64)
-
-    src_idx = tl.load(src_indices_raw_ptr + pid_req).to(tl.int64)
 
     # Separate bounds checks also lower safely on the HGGC Triton backend.
     if dst_idx < 0 or dst_idx >= dst_req_size:
