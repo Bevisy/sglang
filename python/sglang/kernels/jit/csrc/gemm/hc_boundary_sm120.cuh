@@ -364,8 +364,13 @@ __global__ void __launch_bounds__(kDownThreads) boundary_down_tile_kernel(
       gate_out[row * kInject + 2 * pair] = sum[0].x;
       gate_out[row * kInject + 2 * pair + 1] = sum[0].y;
     } else {
-      float const a = __fmul_rn(sum[0].x, kInvStreams);
-      float const b = __fmul_rn(sum[0].y, kInvStreams);
+#ifdef SGLANG_GB10_HC_FP8
+      constexpr float down_scale = kInvStreams / 32.f;
+#else
+      constexpr float down_scale = kInvStreams;
+#endif
+      float const a = __fmul_rn(sum[0].x, down_scale);
+      float const b = __fmul_rn(sum[0].y, down_scale);
       __nv_bfloat162 const rounded = __floats2bfloat162_rn(__fmul_rn(a, sigmoid(a)), __fmul_rn(b, sigmoid(b)));
       *reinterpret_cast<__nv_bfloat162*>(t + row * kRank + first + 2 * pair) = rounded;
     }

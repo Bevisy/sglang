@@ -505,7 +505,7 @@ __device__ __forceinline__ u32x8 load_hc_fp8(const bf16* base, int index) {
     __nv_fp8x2_storage_t pair = words[i / 2] >> (16 * (i % 2));
     __half2 h = __nv_cvt_fp8x2_to_halfraw2(pair, __NV_E4M3);
     float2 v = __half22float2(h);
-    __nv_bfloat162_raw b = __floats2bfloat162_rn(v.x / 32.f, v.y / 32.f);
+    __nv_bfloat162_raw b = __floats2bfloat162_rn(v.x, v.y);
     out.v[i] = (uint32_t{b.y} << 16) | b.x;
   }
   return out;
@@ -575,6 +575,12 @@ __global__ void __launch_bounds__(kUpWarps * 32) up_mix_tile_kernel(
   for (int c = 0; c < kUpChunks; ++c) {
     mma16_tile(acc, low[c], high[c], w[c]);
   }
+#ifdef SGLANG_GB10_HC_FP8
+  // E4M3 expands exactly to BF16. Undo the power-of-two weight
+  // scale once per dot product instead of once per loaded element.
+#pragma unroll
+  for (int i = 0; i < (HIGH ? 4 : 2); ++i) acc[i] *= 0.03125f;
+#endif
   float mixed = __fadd_rn(__fmul_rn(sigmoid(acc[0]), value[0][0]), __fmul_rn(sigmoid(acc[1]), value[0][1]));
   mixed = __fadd_rn(mixed, __shfl_xor_sync(kFull, mixed, 1));
   bool const writer = (quarter & 1) == 0;
