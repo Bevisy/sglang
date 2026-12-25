@@ -611,6 +611,27 @@ class TestPostVerifyGraphsMatchEager(CustomTestCase):
         with patch.object(eagle_post_verify_graphs, "_ONE_LAUNCH_LOAD", True):
             self._check(sim_acc_len=4.8)
 
+    def test_standalone_chain_gate(self):
+        args = dict(
+            verify_input=SimpleNamespace(tree_topk=1, draft_token_num=3, max_tree_depth=3),
+            logits=torch.empty((3, 16), device="cuda"),
+            simulated_acc_len=None,
+            simulate_acc_len=-1,
+            simulate_acc_token_mode="fixed",
+            watermark=False,
+        )
+        with (
+            patch.object(eagle_utils, "_fused_accept_enabled", return_value=False),
+            patch.object(
+                eagle_utils.envs.SGLANG_OPT_SPEC_GREEDY_CHAIN_ACCEPT, "get", return_value=True
+            ),
+        ):
+            self.assertTrue(eagle_utils._chain_accept_applies(greedy=True, **args))
+            self.assertFalse(eagle_utils._chain_accept_applies(greedy=False, **args))
+            args["watermark"] = True
+            self.assertFalse(eagle_utils._chain_accept_applies(greedy=True, **args))
+
+
     def test_fused_accept_greedy(self):
         self._check(sim_acc_len=-1.0, fused=True)
 

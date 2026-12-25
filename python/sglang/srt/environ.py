@@ -2144,6 +2144,8 @@ class Envs:
     # Experimental: capture the EAGLE verify's sampling, acceptance and state commit
     # in CUDA graphs (speculative/eagle_post_verify_graphs.py).
     SGLANG_ENABLE_EAGLE_POST_VERIFY_CUDA_GRAPH = EnvBool(_nv_mega_default)
+    # Opt in to fused acceptance independently of the full NV runtime bundle.
+    SGLANG_OPT_SPEC_GREEDY_CHAIN_ACCEPT = EnvBool(False)
     # Let an unchanged top-k-1 EAGLE round read the previous round's top-1 and hidden
     # rows where the draft-extend graph left them instead of relaying copies.
     SGLANG_OPT_SPEC_RELAY_IN_PLACE = EnvBool(_nv_mega_default)

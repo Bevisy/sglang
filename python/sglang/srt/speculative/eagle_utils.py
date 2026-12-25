@@ -931,6 +931,7 @@ def _tree_accept(
             vocab_shard = None
     # The generic fused chain acceptance writes every verify output itself.
     chain = _chain_accept_applies(
+        greedy=greedy,
         verify_input=verify_input,
         logits=next_token_logits,
         simulated_acc_len=simulated_acc_len,
@@ -1274,6 +1275,7 @@ def _tree_accept(
 
 def _chain_accept_applies(
     *,
+    greedy: bool,
     verify_input: EagleVerifyInput,
     logits: torch.Tensor,
     simulated_acc_len: Optional[torch.Tensor],
@@ -1286,7 +1288,13 @@ def _chain_accept_applies(
     This requires CUDA, a chain draft whose tree width is the accept width, an
     injected length (if any) already on the device, and no watermark.
     """
-    if not _fused_accept_enabled() or not logits.is_cuda or _is_hip or watermark:
+    if not logits.is_cuda or _is_hip or watermark:
+        return False
+    # Leave sampled and simulated rounds on their original paths. The chain
+    # kernel writes all outputs, avoiding initialization and the length add.
+    if not _fused_accept_enabled() and not (
+        greedy and simulate_acc_len <= 0 and envs.SGLANG_OPT_SPEC_GREEDY_CHAIN_ACCEPT.get()
+    ):
         return False
     if verify_input.tree_topk != 1:
         return False
