@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Optional
 import torch
 
 from sglang.kernels.jit.utils import cache_once, load_jit
+from sglang.srt.environ import envs
 
 if TYPE_CHECKING:
     from tvm_ffi.module import Module
@@ -21,9 +22,14 @@ _MAX_ROWS = 16
 
 @cache_once
 def _module(fp8: bool = False) -> Module:
+    name = "hc_boundary_sm120_fp8_s32" if fp8 else "hc_boundary_sm120"
+    flags = ["-DSGLANG_GB10_HC_FP8"] if fp8 else []
+    if fp8 and envs.SGLANG_GB10_HC_DOT_SCALE.get():
+        name += "_dot"
+        flags.append("-DSGLANG_GB10_HC_DOT_SCALE")
     return load_jit(
-        "hc_boundary_sm120_fp8_s32_dot" if fp8 else "hc_boundary_sm120",
-        extra_cuda_cflags=["-DSGLANG_GB10_HC_FP8"] if fp8 else [],
+        name,
+        extra_cuda_cflags=flags,
         cuda_files=["gemm/hc_boundary_sm120.cuh"],
         cuda_wrappers=[
             ("hc_boundary", "sglang::hc_boundary_sm120::hc_boundary"),

@@ -364,7 +364,7 @@ __global__ void __launch_bounds__(kDownThreads) boundary_down_tile_kernel(
       gate_out[row * kInject + 2 * pair] = sum[0].x;
       gate_out[row * kInject + 2 * pair + 1] = sum[0].y;
     } else {
-#ifdef SGLANG_GB10_HC_FP8
+#ifdef SGLANG_GB10_HC_DOT_SCALE
       constexpr float down_scale = kInvStreams / 32.f;
 #else
       constexpr float down_scale = kInvStreams;
