@@ -380,6 +380,7 @@ class Envs:
     SGLANG_GB10_FP8_PROJECTIONS = EnvStr("")
     SGLANG_GB10_DRAFT_MOE = EnvBool(False)
     SGLANG_GB10_HC_DOT_SCALE = EnvBool(False)
+    SGLANG_GB10_STATE_COMMIT = EnvBool(False)
     SGLANG_GB10_HC_FP8 = EnvBool(False)
     SGLANG_DISABLE_SM120_HC_BOUNDARY_FUSION = EnvBool(False)
     # Qwen on SM120: the EAGLE/MTP draft reads a private NVFP4 copy of the lm_head.

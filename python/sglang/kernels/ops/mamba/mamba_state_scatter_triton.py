@@ -262,6 +262,8 @@ def _fused_mamba_state_scatter_with_mask_kernel(
     dst_indices_raw_ptr,  # [total_requests] - state_indices_tensor
     step_indices_raw_ptr,  # [total_requests] - last_correct_step_indices or mamba_steps_to_track
     src_indices_raw_ptr,  # [total_requests] - verify scratch row for each request
+    track_ptr,
+    track_step_ptr,
     elem_per_entry: tl.constexpr,
     src_layer_stride,
     src_req_stride,
@@ -287,6 +289,36 @@ def _fused_mamba_state_scatter_with_mask_kernel(
     pid_req = tl.program_id(0)
     pid_layer = tl.program_id(1).to(tl.int64)
     pid_block = tl.program_id(2).to(tl.int64)
+
+    if track_ptr is not None:
+        # Single request only: track writes last, even for an aliased slot.
+        row = pid_req.to(tl.int64)
+        if src_indices_raw_ptr is not None:
+            row = tl.load(src_indices_raw_ptr).to(tl.int64)
+        if row < 0 or row >= src_req_size:
+            return
+        step = tl.load(step_indices_raw_ptr).to(tl.int64)
+        slot = tl.load(dst_indices_raw_ptr).to(tl.int64)
+        other = tl.load(track_step_ptr).to(tl.int64)
+        target = tl.load(track_ptr).to(tl.int64)
+        valid = (step >= 0) & (step < src_step_size)
+        commit = valid & (slot >= 0) & (slot < dst_req_size)
+        track = (other >= 0) & (other < src_step_size)
+        track = track & (target >= 0) & (target < dst_req_size)
+        offsets = pid_block * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        mask = offsets < elem_per_entry
+        src_base = src_ptr + pid_layer * src_layer_stride + row * src_req_stride
+        dst_base = dst_ptr + pid_layer * dst_layer_stride
+        if commit:
+            data = tl.load(src_base + step * src_step_stride + offsets, mask)
+            tl.store(dst_base + slot * dst_req_stride + offsets, data, mask)
+            if track and other == step:
+                tl.store(dst_base + target * dst_req_stride + offsets, data, mask)
+                return
+        if track:
+            data2 = tl.load(src_base + other * src_step_stride + offsets, mask)
+            tl.store(dst_base + target * dst_req_stride + offsets, data2, mask)
+        return
 
     # Load step index to check validity (step >= 0 means valid)
     step_idx = tl.load(step_indices_raw_ptr + pid_req).to(tl.int64)
@@ -350,6 +382,8 @@ def fused_mamba_state_scatter_with_mask(
     dst_indices_raw: torch.Tensor,  # [total_requests] - raw indices (e.g., state_indices_tensor)
     step_indices_raw: torch.Tensor,  # [total_requests] - raw step indices (step >= 0 means valid)
     src_indices_raw: torch.Tensor | None = None,  # [total_requests] - scratch rows
+    *,
+    track: tuple[torch.Tensor, torch.Tensor] | None = None,
 ):
     """
     Fully fused gather-scatter with built-in masking for mamba state updates.
@@ -413,10 +447,17 @@ def fused_mamba_state_scatter_with_mask(
     dst_layer_stride = dst.stride(0)
     dst_req_stride = dst.stride(1)
 
-    # Ensure indices are int32 and contiguous
-    dst_indices_raw = dst_indices_raw.to(torch.int32).contiguous()
-    step_indices_raw = step_indices_raw.to(torch.int32).contiguous()
-    src_indices_raw = _prepare_src_rows(src_indices_raw, step_indices_raw)
+    track_idx = track_step = None
+    if track is not None:
+        track_idx, track_step = track
+        if not can_pair_state_commit(
+            dst, dst_indices_raw, step_indices_raw, track_idx, track_step, src_indices_raw
+        ):
+            raise ValueError("expected single-request CUDA scatter indices")
+    else:
+        dst_indices_raw = dst_indices_raw.to(torch.int32).contiguous()
+        step_indices_raw = step_indices_raw.to(torch.int32).contiguous()
+        src_indices_raw = _prepare_src_rows(src_indices_raw, step_indices_raw)
 
     _require_entry_contiguous(dst, 2, "fused_mamba_state_scatter_with_mask")
     _require_entry_contiguous(src, 3, "fused_mamba_state_scatter_with_mask", "src")
@@ -433,6 +474,8 @@ def fused_mamba_state_scatter_with_mask(
         dst_indices_raw,
         step_indices_raw,
         src_indices_raw,
+        track_idx,
+        track_step,
         elem_per_entry,
         src_layer_stride,
         src_req_stride,
@@ -847,6 +890,22 @@ def fused_conv_window_scatter_multi(
     )
 
 
+def can_pair_state_commit(dst, indices, steps, track, track_steps, src):
+    from sglang.srt.environ import envs
+
+    return (
+        envs.SGLANG_GB10_STATE_COMMIT.get()
+        and dst.is_cuda
+        and track is not None
+        and track_steps is not None
+        and all(
+            _is_raw_index(x) and x.numel() == 1 and x.device == dst.device
+            for x in (indices, steps, track, track_steps, src)
+            if x is not None
+        )
+    )
+
+
 def scatter_mamba_states_after_mtp_verify(
     mamba_caches,
     state_indices_tensor: torch.Tensor,
@@ -866,14 +925,23 @@ def scatter_mamba_states_after_mtp_verify(
     intermediate_state_cache = mamba_caches.intermediate_ssm
 
     if ssm_states.numel() > 0 and not skip_ssm:
+        paired = can_pair_state_commit(
+            ssm_states,
+            state_indices_tensor,
+            last_correct_step_indices,
+            mamba_track_indices,
+            mamba_steps_to_track,
+            src_indices_raw,
+        )
         fused_mamba_state_scatter_with_mask(
             ssm_states,
             intermediate_state_cache,
             state_indices_tensor,
             last_correct_step_indices,
             src_indices_raw,
+            track=(mamba_track_indices, mamba_steps_to_track) if paired else None,
         )
-        if mamba_track_indices is not None:
+        if not paired and mamba_track_indices is not None:
             assert mamba_steps_to_track is not None
             fused_mamba_state_scatter_with_mask(
                 ssm_states,

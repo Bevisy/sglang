@@ -13,6 +13,7 @@ from sglang.kernels.ops.mamba.mamba_state_indices_triton import (
 )
 from sglang.kernels.ops.mamba.mamba_state_scatter_triton import (
     fused_conv_window_scatter_with_mask,
+    can_pair_state_commit,
     fused_mamba_state_scatter_with_mask,
     scatter_mamba_states_after_mtp_verify,
     track_mamba_states_all_layers,
@@ -2519,6 +2520,23 @@ def commit_ple_states_after_verify(
 
     scatter = HybridLinearAttnBackend._scatter_speculative_state_with_mask
     for state, intermediate_state in state_pairs:
+        if can_pair_state_commit(
+            state,
+            state_indices_tensor,
+            last_correct_step_indices,
+            mamba_track_indices,
+            mamba_steps_to_track,
+            src_indices_raw,
+        ):
+            fused_mamba_state_scatter_with_mask(
+                state,
+                intermediate_state,
+                state_indices_tensor,
+                last_correct_step_indices,
+                src_indices_raw,
+                track=(mamba_track_indices, mamba_steps_to_track),
+            )
+            continue
         scatter(
             state,
             intermediate_state,
